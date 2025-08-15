@@ -127,8 +127,10 @@ async def get_rewards():
     try:
         rewards = []
         async for reward in database.rewards.find().sort("claimed_at", -1):
-            reward["_id"] = str(reward["_id"])
-            rewards.append(reward)
+            # Convert ObjectId to string and remove it from the response
+            reward_dict = dict(reward)
+            reward_dict.pop("_id", None)  # Remove MongoDB _id field
+            rewards.append(reward_dict)
         return {"rewards": rewards}
     except Exception as e:
         logger.error(f"Error fetching rewards: {e}")
