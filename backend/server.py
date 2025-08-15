@@ -103,7 +103,7 @@ async def claim_reward(crypto_type: str, amount: float, host: str):
         }
         
         # Save to database
-        await database.rewards.insert_one(reward)
+        await database.rewards.insert_one(reward.copy())
         
         # Log the action
         log_entry = {
@@ -114,7 +114,7 @@ async def claim_reward(crypto_type: str, amount: float, host: str):
             "amount": amount,
             "message": f"Successfully claimed {amount} {crypto_type} from {host}'s livestream"
         }
-        await database.logs.insert_one(log_entry)
+        await database.logs.insert_one(log_entry.copy())
         
         return {"success": True, "reward": reward}
     except Exception as e:
