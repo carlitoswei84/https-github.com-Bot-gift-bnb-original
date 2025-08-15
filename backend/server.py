@@ -232,8 +232,10 @@ async def get_logs(limit: int = 50):
     try:
         logs = []
         async for log in database.logs.find().sort("timestamp", -1).limit(limit):
-            log["_id"] = str(log["_id"])
-            logs.append(log)
+            # Convert to dict and remove MongoDB _id
+            log_dict = dict(log)
+            log_dict.pop("_id", None)
+            logs.append(log_dict)
         return {"logs": logs}
     except Exception as e:
         logger.error(f"Error fetching logs: {e}")
