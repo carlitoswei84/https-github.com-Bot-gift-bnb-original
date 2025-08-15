@@ -253,7 +253,7 @@ async def add_log(action: str, message: str, crypto_type: str = None, amount: fl
             "amount": amount,
             "message": message
         }
-        await database.logs.insert_one(log_entry)
+        await database.logs.insert_one(log_entry.copy())
         return {"success": True, "log": log_entry}
     except Exception as e:
         logger.error(f"Error adding log: {e}")
