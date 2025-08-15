@@ -1,75 +1,255 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
 import uuid
-from datetime import datetime
+import logging
+from datetime import datetime, timezone
+from typing import List, Optional
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from motor.motor_asyncio import AsyncIOMotorClient
+from contextlib import asynccontextmanager
 
+# Set up logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+# Database connection
+MONGO_URL = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
+DATABASE_NAME = "binance_rewards_db"
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+# Global variables
+mongodb_client: Optional[AsyncIOMotorClient] = None
+database = None
 
-# Create the main app without a prefix
-app = FastAPI()
+class RewardClaim(BaseModel):
+    id: str
+    crypto_type: str
+    amount: float
+    claimed_at: datetime
+    livestream_host: str
+    status: str = "claimed"
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+class BotConfig(BaseModel):
+    is_active: bool
+    detection_speed: int  # milliseconds
+    auto_close_delay: int  # seconds
+    enabled_cryptos: List[str]
 
+class BotLog(BaseModel):
+    id: str
+    timestamp: datetime
+    action: str
+    crypto_type: Optional[str] = None
+    amount: Optional[float] = None
+    message: str
 
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+# Database connection lifecycle
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    global mongodb_client, database
+    try:
+        mongodb_client = AsyncIOMotorClient(MONGO_URL)
+        database = mongodb_client[DATABASE_NAME]
+        # Test the connection
+        await database.command('ping')
+        logger.info("Successfully connected to MongoDB")
+    except Exception as e:
+        logger.error(f"Failed to connect to MongoDB: {e}")
+        raise
+    
+    yield
+    
+    # Shutdown
+    if mongodb_client:
+        mongodb_client.close()
+        logger.info("Disconnected from MongoDB")
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+# Create FastAPI app
+app = FastAPI(
+    title="Binance Rewards Auto Claimer",
+    description="Automated reward claiming for Binance livestreams",
+    version="1.0.0",
+    lifespan=lifespan
+)
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
-
-# Include the router in the main app
-app.include_router(api_router)
-
+# CORS middleware
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# API Routes
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+@app.get("/api/health")
+async def health_check():
+    """Health check endpoint"""
+    return {"status": "healthy", "timestamp": datetime.now(timezone.utc)}
+
+@app.post("/api/rewards/claim")
+async def claim_reward(crypto_type: str, amount: float, host: str):
+    """Simulate claiming a reward"""
+    try:
+        reward = {
+            "id": str(uuid.uuid4()),
+            "crypto_type": crypto_type,
+            "amount": amount,
+            "claimed_at": datetime.now(timezone.utc),
+            "livestream_host": host,
+            "status": "claimed"
+        }
+        
+        # Save to database
+        await database.rewards.insert_one(reward)
+        
+        # Log the action
+        log_entry = {
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now(timezone.utc),
+            "action": "reward_claimed",
+            "crypto_type": crypto_type,
+            "amount": amount,
+            "message": f"Successfully claimed {amount} {crypto_type} from {host}'s livestream"
+        }
+        await database.logs.insert_one(log_entry)
+        
+        return {"success": True, "reward": reward}
+    except Exception as e:
+        logger.error(f"Error claiming reward: {e}")
+        raise HTTPException(status_code=500, detail="Failed to claim reward")
+
+@app.get("/api/rewards")
+async def get_rewards():
+    """Get all claimed rewards"""
+    try:
+        rewards = []
+        async for reward in database.rewards.find().sort("claimed_at", -1):
+            reward["_id"] = str(reward["_id"])
+            rewards.append(reward)
+        return {"rewards": rewards}
+    except Exception as e:
+        logger.error(f"Error fetching rewards: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch rewards")
+
+@app.get("/api/rewards/stats")
+async def get_rewards_stats():
+    """Get reward statistics"""
+    try:
+        # Total rewards
+        total_rewards = await database.rewards.count_documents({})
+        
+        # Rewards by crypto type
+        pipeline = [
+            {"$group": {
+                "_id": "$crypto_type", 
+                "count": {"$sum": 1}, 
+                "total_amount": {"$sum": "$amount"}
+            }}
+        ]
+        crypto_stats = []
+        async for stat in database.rewards.aggregate(pipeline):
+            crypto_stats.append({
+                "crypto": stat["_id"],
+                "count": stat["count"],
+                "total_amount": stat["total_amount"]
+            })
+        
+        # Recent activity (last 24 hours)
+        from datetime import timedelta
+        yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+        recent_count = await database.rewards.count_documents({
+            "claimed_at": {"$gte": yesterday}
+        })
+        
+        return {
+            "total_rewards": total_rewards,
+            "crypto_stats": crypto_stats,
+            "recent_activity": recent_count
+        }
+    except Exception as e:
+        logger.error(f"Error fetching stats: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch statistics")
+
+@app.get("/api/bot/config")
+async def get_bot_config():
+    """Get bot configuration"""
+    try:
+        config = await database.config.find_one({"type": "bot_config"})
+        if not config:
+            # Default config
+            default_config = {
+                "type": "bot_config",
+                "is_active": False,
+                "detection_speed": 1000,
+                "auto_close_delay": 3,
+                "enabled_cryptos": ["BTC", "ETH", "BNB", "USDT", "SOL"]
+            }
+            await database.config.insert_one(default_config)
+            return default_config
+        return config
+    except Exception as e:
+        logger.error(f"Error fetching bot config: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch bot configuration")
+
+@app.post("/api/bot/config")
+async def update_bot_config(config: dict):
+    """Update bot configuration"""
+    try:
+        config["type"] = "bot_config"
+        await database.config.replace_one(
+            {"type": "bot_config"},
+            config,
+            upsert=True
+        )
+        
+        # Log configuration change
+        log_entry = {
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now(timezone.utc),
+            "action": "config_updated",
+            "message": f"Bot configuration updated. Active: {config.get('is_active', False)}"
+        }
+        await database.logs.insert_one(log_entry)
+        
+        return {"success": True, "config": config}
+    except Exception as e:
+        logger.error(f"Error updating bot config: {e}")
+        raise HTTPException(status_code=500, detail="Failed to update bot configuration")
+
+@app.get("/api/logs")
+async def get_logs(limit: int = 50):
+    """Get bot activity logs"""
+    try:
+        logs = []
+        async for log in database.logs.find().sort("timestamp", -1).limit(limit):
+            log["_id"] = str(log["_id"])
+            logs.append(log)
+        return {"logs": logs}
+    except Exception as e:
+        logger.error(f"Error fetching logs: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch logs")
+
+@app.post("/api/logs")
+async def add_log(action: str, message: str, crypto_type: str = None, amount: float = None):
+    """Add a log entry"""
+    try:
+        log_entry = {
+            "id": str(uuid.uuid4()),
+            "timestamp": datetime.now(timezone.utc),
+            "action": action,
+            "crypto_type": crypto_type,
+            "amount": amount,
+            "message": message
+        }
+        await database.logs.insert_one(log_entry)
+        return {"success": True, "log": log_entry}
+    except Exception as e:
+        logger.error(f"Error adding log: {e}")
+        raise HTTPException(status_code=500, detail="Failed to add log entry")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8001)
