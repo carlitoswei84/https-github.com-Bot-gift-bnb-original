@@ -99,11 +99,13 @@ function App() {
       });
       
       // Add success log
-      await axios.post(`${API_BASE_URL}/api/logs`, {
-        action: 'auto_claim',
-        message: `Auto-claimed ${rewardData.amount} ${rewardData.crypto} from ${rewardData.host}`,
-        crypto_type: rewardData.crypto,
-        amount: rewardData.amount
+      await axios.post(`${API_BASE_URL}/api/logs`, null, {
+        params: {
+          action: 'auto_claim',
+          message: `Auto-claimed ${rewardData.amount} ${rewardData.crypto} from ${rewardData.host}`,
+          crypto_type: rewardData.crypto,
+          amount: rewardData.amount
+        }
       });
 
       // Refresh data
