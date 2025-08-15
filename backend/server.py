@@ -190,8 +190,13 @@ async def get_bot_config():
                 "enabled_cryptos": ["BTC", "ETH", "BNB", "USDT", "SOL"]
             }
             await database.config.insert_one(default_config)
+            # Remove MongoDB _id from response
+            default_config.pop("_id", None)
             return default_config
-        return config
+        # Remove MongoDB _id from response
+        config_dict = dict(config)
+        config_dict.pop("_id", None)
+        return config_dict
     except Exception as e:
         logger.error(f"Error fetching bot config: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch bot configuration")
