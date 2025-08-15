@@ -187,9 +187,11 @@ function App() {
         is_active: newState
       });
       
-      await axios.post(`${API_BASE_URL}/api/logs`, {
-        action: newState ? 'bot_started' : 'bot_stopped',
-        message: `Bot ${newState ? 'started' : 'stopped'} by user`
+      await axios.post(`${API_BASE_URL}/api/logs`, null, {
+        params: {
+          action: newState ? 'bot_started' : 'bot_stopped',
+          message: `Bot ${newState ? 'started' : 'stopped'} by user`
+        }
       });
       
       fetchLogs();
